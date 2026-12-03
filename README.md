@@ -1,11 +1,8 @@
-[![Support on Afdian](https://img.shields.io/badge/Support-爱发电-orange.svg?style=flat-square&logo=afdian)](https://ifdian.net/a/Rabbit-Spec)
+<a href="https://ifdian.net/a/Rabbit-Spec"><img src="https://img.shields.io/badge/Support-爱发电-orange.svg?style=flat-square&logo=afdian" alt="Support on Afdian"></a> <a href="https://t.me/RabbitSpec"><img src="https://img.shields.io/badge/Telegram-我的频道-26A5E4.svg?style=flat-square&logo=telegram&logoColor=white" alt="Telegram Channel"></a> <a href="https://space.bilibili.com/7135720"><img src="https://img.shields.io/badge/Bilibili-汤圆__Lyric-FB7299.svg?style=flat-square&logo=bilibili&logoColor=white" alt="Bilibili 汤圆_Lyric"></a>
 <h1 align="center">ZTE-ModemFlow</h1>
 
 <p align="center">
-  专为中兴 ZX279133 光猫设计的高级 Home Assistant 监控方案
-</p>
-<p align="center">
-通过底层 Telnet 自动化脚本，将光猫的硬件状态、链路质量及网络流量解析并同步至 HomeAssistant 仪表盘
+  专为中兴 ZX279133 光猫打磨的 Home Assistant 状态监控与自动对时方案
 </p>
 
 <p align="center">
@@ -13,71 +10,86 @@
 <img src="https://raw.githubusercontent.com/Rabbit-Spec/ZTE-ModemFlow/main/IMG/2.PNG" width="300"></img>
 </p>
 
-## ✨ 核心亮点
+光猫改成桥接塞进弱电箱之后，平时基本就是个“黑盒”——夏天弱电箱闷到多少度了？光纤收光有没有衰减？时间是不是又掉回 1970 年了？每次都得切网段或者登后台看一眼，实在麻烦。**ZTE-ModemFlow** 就是为了把中兴 **ZX279133** 光猫里的关键底牌直接摊在 Home Assistant 面板上。
 
-* **极致采集效率**：采用“单次登录、批量读取”逻辑，只需建立一个 Telnet 会话即可抓取全部 `/proc` 快照，避免频繁登录光猫增加负载。
-* **高性能的解析**：内置智能“数据拼图”算法，利用 `awk` 自动识别并修复因中兴终端宽度限制导致的断行数据，确保解析精度。
-* **视觉巅峰体验**：配套 **Mushroom Glass** 主题，实现高斯模糊（冰霜玻璃）效果，专为手机小屏幕体验优化排版。
-* **全维度监控**：涵盖 CPU 占用、实时温度、内存占用（总/可用）、运行时间、PON 网络 FEC 物理错误及 LAN 端口收发包统计。
-* **毫秒级对时**：高性能对时补偿逻辑，解决中兴光猫在桥接模式下无法同步时间（回滚至 1970 年）导致的日志混乱及异常重启问题。
+## 为什么不用常规轮询？聊聊几个折腾出来的细节
 
-## 📂 仓库结构
+光猫那颗小芯片本来性能就有限，要是每隔几十秒开五六个 Telnet 连接去查不同指标，监控还没看爽，光猫自己先卡死了。
+
+所以 `zte_monitor.sh` 走的是**“单次握手、一把抓全”**的路子：每次轮询只建一条 Telnet 会话，一行命令连着把 `/proc/uptime`、`cpuusage`、`tempsensor`、`net/dev`、`meminfo` 和 `opticaltst -getpara` 全读出来就立刻退出。针对中兴终端窗口窄、长文本输出容易被硬生生截断换行的问题，脚本里用 `awk` 做了断行拼接和清洗，再落盘成原子替换的 `/config/shell/zte_data.json`，不会读出一半残缺数据。
+
+顺便还解决了两个桥接党最头疼的痛点：
+* **光功率与物理错包直读**：直接把 `opticaltst` 吐出来的原始数值换算成日常能看懂的接收光功率（`dBm`），同时盯着 `pon0` 的物理错误包（FEC），光纤弯折或者接头老化一眼就能抓到。
+* **按需触发的智能对时**：桥接光猫断电重启必回退到 1970 年，但没必要每次采集都重复写系统时钟。脚本会先看一眼 `uptime`——只有发现光猫**刚启动不到 10 分钟（`< 600s`）**时，才会自动补发一次 `date -s` 把北京时间写进去；平时稳定运行期间直接跳过对时，尽量少打扰光猫。
+
+前端配了专门给手机小屏调过间距的 **Mushroom Glass** 冰霜毛玻璃主题，明暗模式都能自适应，还留了一个远程重启光猫的脚本入口以备不时之需。
+
+## 📂 仓库里有什么
 
 ```text
+├── spec/
+│   └── install.sh                 # 一键安装脚本（拉取配置并完成环境初始化）
+├── packages/
+│   └── zte_modemflow.yaml         # Package 方式集成的传感器与模板配置
 ├── conf/
-│   ├── configuration.yaml    # 包含命令行传感器、模板传感器及数据库优化配置
-│   └── automations.yaml     # 核心动力：定时触发脚本运行的自动化配置
+│   ├── configuration.yaml         # 拆分式传感器与数据库精简参考配置
+│   └── automations.yaml           # 定时触发采集脚本的自动化配置
 ├── dashboards/
-│   └── dashboard.yaml       # 基于 Mushroom 和 Mini-graph-card 的仪表盘代码
+│   ├── dashboard.yaml             # 标准版 Mushroom + Mini-Graph 仪表盘代码
+│   └── dashboard_adaptive.yaml    # 自适应布局仪表盘代码
 ├── scripts/
-│   ├── zte_monitor.sh       # 数据采集核心脚本（含拼图算法与 JSON 导出）
-│   └── reboot_modem.sh      # 远程重启触发脚本
+│   ├── zte_monitor.sh             # 核心采集、光功率换算与开机自动对时脚本
+│   └── reboot_modem.sh            # 远程重启光猫触发脚本
 └── themes/
-    └── mushroom-glass.yaml   # 适配明暗模式的毛玻璃主题文件
+    └── mushroom-glass.yaml        # 明暗双模式毛玻璃主题
 ```
 
-## 🧩 依赖插件 (HACS)
+## 🧩 准备工作：装好 3 个 HACS 前端组件
 
-在导入本项目配置前，请确保已在 **HACS 商店** 安装以下前端组件：
-1. **Mushroom**：基础 UI 架构。
-2. **Mini-Graph-Card**：用于显示趋势曲线。
-3. **Card-mod**：核心视觉依赖，用于实现模糊效果。
+导面板之前，先确认你的 **HACS 商店**里已经装了这三个前端卡片：
+1. **Mushroom**（卡片主体排版）
+2. **Mini-Graph-Card**（温度、负载趋势折线）
+3. **Card-mod**（高斯模糊毛玻璃底色）
 
-## 🚀 快速开始 (一键部署)
+## 🚀 快速上手
 
-### 1. 在 Home Assistant 的终端 (Terminal / SSH) 中直接粘贴并运行以下命令：
+### 1. 一键拉取部署
+打开 Home Assistant 的终端（Terminal & SSH 插件），直接复制下面这行命令运行（首次执行如果容器里缺 `expect`、`jq` 等依赖，脚本也会自动用 `apk` 补齐）：
 
 ```bash
-# 使用脚本一键安装
 curl -sSL https://raw.githubusercontent.com/Rabbit-Spec/ZTE-ModemFlow/main/spec/install.sh | sh
 ```
-> **注意**：脚本默认 Telnet 登录信息为 `root` / `Zte521`，如不同请自行修改。
+> **注意**：脚本里默认按光猫地址 `192.168.1.1`、Telnet 账号 `root`、密码 `Zte521` 连接；如果你改过光猫 IP 或超密/Telnet 密码，装完记得去脚本里改成自己的。
 
-### 2. 应用主题 (Themes)
-在 HomeAssistant 用户界面中应用 Mushroom Glass 主题
+### 2. 启用毛玻璃主题
+进 Home Assistant 个人资料页，把主题切换为 **Mushroom Glass**。
 
-### 3. 导入仪表盘 (Dashboards)
-新建仪表盘面板，将 `dashboards/dashboard.yaml` 内容粘贴至代码编辑器。
+### 3. 导入仪表盘卡片
+新建一个仪表盘页面，打开右上角代码编辑器，把 `dashboards/dashboard.yaml`（或 `dashboard_adaptive.yaml`）里的内容贴进去保存即可。
 
-## 📊 监控指标说明
+## 📊 核心监控项速览
 
-| 传感器名称 | 物理意义 | 技术细节 |
+| 指标 | 实际作用 | 数据来源与处理逻辑 |
 | :--- | :--- | :--- |
-| **CPU 负载** | 实时系统占用百分比 | 抓取自 `/proc/cpuusage` |
-| **内存占用** | (Total - Avail) / Total | 自动计算百分比，预防内存泄漏 |
-| **PON 物理错误** | 前向纠错 (FEC) 计数 | 物理链路质量的核心指标 |
-| **内网延迟** | HA 到光猫的物理响应 | 基于 ICMP Ping 探测 |
+| **接收光功率** | 判断入户光纤衰减是否正常（通常 `-8 ~ -25 dBm` 较健康） | 解析 `opticaltst -getpara` 并换算为 `dBm` |
+| **CPU / 实时温度** | 观察弱电箱散热与光猫转发压力 | 读取 `/proc/cpuusage` 与 `/proc/tempsensor` |
+| **可用内存占比** | 排查长期不重启是否有内存吃紧 | 读取 `/proc/meminfo`（缺失 `MemAvailable` 时自动叠加 `Free + Buffers + Cached`） |
+| **PON 错误包 & 延迟** | 抓物理层误码与局域网响应耗时 | 统计 `pon0` 错误帧 + 本地 HTTP 握手毫秒级测速 |
 
-## ⚠️ 免责声明
-* 请确保你的光猫已开启 Telnet 权限。
-* 本脚本涉及模拟登录操作，请勿在公网环境下暴露 Telnet 端口。
+## ⚠️ 安全提醒
+* 光猫需提前开启 **Telnet 权限**，并且确保 Home Assistant 所在网段能直接访问到光猫管理 IP（旁路由或二级路由环境下注意配好静态路由/防火墙转发）。
+* 脚本内包含明文 Telnet 登录交互，仅供家庭内网使用，**切勿将光猫 Telnet 端口映射或暴露到公网**。
 
 ---
 
-## ☕ 赞助与支持
+### 📢 Telegram 频道
 
-如果你觉得 **Rabbit-Spec** 的「Surge自用配置以及模块和脚本」项目对你有帮助，欢迎请我喝杯咖啡。
+想第一时间获取 ZTE-ModemFlow 的更新通知，欢迎订阅频道。  
+👉 [点击加入 Telegram 频道](https://t.me/RabbitSpec)
 
+### ☕ 赞助与支持
+
+如果你觉得 **Rabbit-Spec** 的「ZTE-ModemFlow」项目对你有帮助，欢迎请我喝杯咖啡。  
 👉 [点击前往爱发电支持我](https://ifdian.net/a/Rabbit-Spec)
 
 ---
